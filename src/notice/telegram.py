@@ -10,6 +10,7 @@
 #   4. 按危害等级排序，HTML 转义，429 限流重试
 # -----------------------------------------------
 
+import os
 import re
 import time
 import requests
@@ -290,6 +291,46 @@ def _renumber(chunks):
     return numbered
 
 
+def _proxy_endpoints():
+    """读取 TELEGRAM_PROXY / PROXY_LIST 环境变量里的 socks5 代理列表。
+
+    格式：逗号分隔的 host:port，如 62.210.91.185:1080,109.111.52.38:1080
+    GitHub Actions 海外 runner 不需要代理，留空即可（走系统网络）。
+    """
+    raw = (os.environ.get('TELEGRAM_PROXY') or os.environ.get('PROXY_LIST') or '').strip()
+    if not raw:
+        return []
+    out = []
+    for chunk in raw.replace(';', ',').split(','):
+        ep = chunk.strip()
+        if not ep:
+            continue
+        if '://' not in ep:
+            ep = 'socks5h://' + ep
+        out.append(ep)
+    return out
+
+
+def _request_with_proxy(method, url, **kwargs):
+    """依次尝试代理列表；都不通时最后直连一次。返回首个成功的 Response。"""
+    endpoints = _proxy_endpoints()
+    proxies_list = [{'http': ep, 'https': ep} for ep in endpoints] + [None]
+    last_error = None
+    for proxies in proxies_list:
+        try:
+            kw = dict(kwargs)
+            kw.setdefault('timeout', 20)
+            if proxies:
+                kw['proxies'] = proxies
+            resp = requests.request(method, url, **kw)
+            return resp
+        except requests.RequestException as error:
+            last_error = error
+            continue
+    if last_error:
+        raise last_error
+
+
 def _send(bot_token, chat_id, content, seq=None):
     url = 'https://api.telegram.org/bot%s/sendMessage' % bot_token
     payload = {
@@ -299,7 +340,7 @@ def _send(bot_token, chat_id, content, seq=None):
         'disable_web_page_preview': True,
     }
     try:
-        response = requests.post(url, json=payload, timeout=20)
+        response = _request_with_proxy('POST', url, json=payload, timeout=20)
         data = response.json()
         if data.get('ok'):
             if seq:
@@ -309,14 +350,14 @@ def _send(bot_token, chat_id, content, seq=None):
             return True
         if data.get('error_code') == 400 and 'parse' in str(data).lower():
             payload.pop('parse_mode')
-            response = requests.post(url, json=payload, timeout=20)
+            response = _request_with_proxy('POST', url, json=payload, timeout=20)
             if response.json().get('ok'):
                 log.info('[Telegram] 降级纯文本推送成功')
                 return True
         retry = (data.get('parameters') or {}).get('retry_after')
         if data.get('error_code') == 429 and retry:
             time.sleep(min(int(retry), 30) + 1)
-            response = requests.post(url, json=payload, timeout=20)
+            response = _request_with_proxy('POST', url, json=payload, timeout=20)
             if response.json().get('ok'):
                 log.info('[Telegram] 限流后重试成功')
                 return True
