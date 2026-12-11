@@ -79,11 +79,19 @@ def to_telegram(cves):
         log.info('[Telegram] 本次新增 %d 条超过 %d，启用紧凑模式' % (total_raw, HEADLINE_ONLY_AFTER))
 
     chunks = build_chunks(cves, compact=compact)
-    # 硬上限：再多也只发前 MAX_CHUNKS 片，尾部提示看网页版
-    if len(chunks) > MAX_CHUNKS:
-        log.warning('[Telegram] 分片 %d 超上限 %d，截断' % (len(chunks), MAX_CHUNKS))
+    # 硬上限：再多也只发前 MAX_CHUNKS 片
+    _orig_page_count = len(chunks)
+    truncated = len(chunks) > MAX_CHUNKS
+    if truncated:
+        log.warning('[Telegram] 分片 %d 超上限 %d，截断后重新编号' % (len(chunks), MAX_CHUNKS))
         chunks = chunks[:MAX_CHUNKS]
-        chunks[-1] = chunks[-1].replace('🌐 网页版', '⚠️ 条目过多已截断，全部内容见 🌐 网页版')
+        notice = ('⚠️ 本次内容过多（共 %d 页），频道仅推送前 %d 页，'
+                  '完整内容见 <a href="%s">🌐 网页版</a>\n' % (
+                      _orig_page_count, MAX_CHUNKS, PAGE_URL))
+        chunks[0] = notice + chunks[0]
+
+    # 编号统一放到截断之后，保证【i/N】的 N = 实际发送片数
+    chunks = _renumber(chunks)
 
     sent_any = False
     for idx, chunk in enumerate(chunks):
@@ -276,18 +284,26 @@ def build_chunks(cves, compact=False):
     else:
         chunks = [current]
 
-    if len(chunks) > 1:
-        numbered = []
-        for i, chunk in enumerate(chunks):
-            tag = '<b>【%d/%d】</b>\n' % (i + 1, len(chunks))
-            if i == 0:
-                lines = chunk.split('\n')
-                lines.insert(1, tag.strip())
-                numbered.append('\n'.join(lines))
-            else:
-                numbered.append(tag + chunk)
-        chunks = numbered
     return chunks
+
+
+def _renumber(chunks):
+    """给分片打【i/N】序号。截断后调用，保证 N = 实际发送片数。"""
+    if len(chunks) <= 1:
+        return chunks
+    total = len(chunks)
+    numbered = []
+    for i, chunk in enumerate(chunks):
+        # 先剥掉可能存在的旧编号（build_chunks 不再生成，这里防御性处理）
+        chunk = re.sub(r'^<b>【\d+/\d+】</b>\n?', '', chunk)
+        tag = '<b>【%d/%d】</b>\n' % (i + 1, total)
+        if i == 0:
+            lines = chunk.split('\n')
+            lines.insert(1, tag.strip())
+            numbered.append('\n'.join(lines))
+        else:
+            numbered.append(tag + chunk)
+    return numbered
 
 
 def _send(bot_token, chat_id, content, seq=None):
