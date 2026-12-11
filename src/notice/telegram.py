@@ -57,8 +57,8 @@ def _has_poc(cve):
     return bool(_POC_RE.search(text))
 
 
-MAX_CHUNKS = 5             # 单次推送最多 5 片（约 30-40 条全文），防爆频道
-HEADLINE_ONLY_AFTER = 25   # 超过 25 条后：重要级全文，其余只推编号+标题一行
+MAX_CHUNKS = 100           # 不人为截断：真增量全量推送（正常十几条=1片；爆量才多片）
+HEADLINE_ONLY_AFTER = 0    # 0 = 关闭紧凑模式，所有条目一律全文，不降级
 
 
 def to_telegram(cves):
@@ -72,25 +72,9 @@ def to_telegram(cves):
         log.debug('[Telegram] 未配置推送渠道，跳过')
         return False
 
-    total_raw = _total(cves)
-    # 重启/首次运行会把全量当增量，条数超过阈值时降级为「重要全文 + 其余摘要」
-    compact = total_raw > HEADLINE_ONLY_AFTER
-    if compact:
-        log.info('[Telegram] 本次新增 %d 条超过 %d，启用紧凑模式' % (total_raw, HEADLINE_ONLY_AFTER))
+    chunks = build_chunks(cves, compact=False)
 
-    chunks = build_chunks(cves, compact=compact)
-    # 硬上限：再多也只发前 MAX_CHUNKS 片
-    _orig_page_count = len(chunks)
-    truncated = len(chunks) > MAX_CHUNKS
-    if truncated:
-        log.warning('[Telegram] 分片 %d 超上限 %d，截断后重新编号' % (len(chunks), MAX_CHUNKS))
-        chunks = chunks[:MAX_CHUNKS]
-        notice = ('⚠️ 本次内容过多（共 %d 页），频道仅推送前 %d 页，'
-                  '完整内容见 <a href="%s">🌐 网页版</a>\n' % (
-                      _orig_page_count, MAX_CHUNKS, PAGE_URL))
-        chunks[0] = notice + chunks[0]
-
-    # 编号统一放到截断之后，保证【i/N】的 N = 实际发送片数
+    # 编号：N = 实际发送片数，全量发送不截断
     chunks = _renumber(chunks)
 
     sent_any = False
