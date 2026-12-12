@@ -1,0 +1,15 @@
+name: Schedule Probe - Minute
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '* * * * *'
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: heartbeat
+        run: |
+          echo "PROBE_SCHEDULE_OK $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
